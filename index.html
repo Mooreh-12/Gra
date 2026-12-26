@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#123c31" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="description" content="Łapa w Łapę — trójwymiarowy symulator spacerów z psami: przyjmuj zlecenia sąsiadów, zarabiaj, sprzątaj po pupilach i unikaj psów przechodniów." />
+    <title>Łapa w Łapę — symulator spacerów z psami</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene" aria-label="Widok 3D osiedla"></canvas>
+      <div id="dangerVignette" aria-hidden="true"></div>
+      <div id="floatLayer" aria-hidden="true"></div>
+
+      <header id="topbar">
+        <div class="brand">
+          <span class="brand-mark" data-icon="paw"></span>
+          <div class="brand-text">
+            <strong>Łapa w Łapę</strong>
+            <small>Osiedle Zielonego Wzgórza</small>
+          </div>
+        </div>
+        <div class="chips">
+          <div class="chip chip-cash" title="Twoje oszczędności">
+            <span class="chip-ico" data-icon="wallet"></span>
+            <span class="chip-copy"><small>Portfel</small><b id="cashVal">0 zł</b></span>
+          </div>
+          <div class="chip chip-pack" title="Psy w Twoim pakiecie">
+            <span class="chip-ico" data-icon="paw"></span>
+            <span class="chip-copy"><small>Pakiet</small><b id="packVal">0 / 2</b></span>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button id="btnSound" class="icon-btn" title="Dźwięk" aria-label="Włącz lub wyłącz dźwięk"></button>
+          <button id="btnHelp" class="icon-btn" title="Jak grać" aria-label="Jak grać"></button>
+          <button id="btnMenu" class="icon-btn" title="Menu" aria-label="Menu gry"></button>
+        </div>
+      </header>
+
+      <div id="warningBanner" class="warning-banner" hidden>
+        <span class="warn-ico" data-icon="warn"></span>
+        <div class="warn-copy">
+          <b>Pies przechodnia się niepokoi!</b>
+          <small id="warnText">Odejdź od właściciela z psem</small>
+        </div>
+        <div class="warn-meter"><i id="warnFill"></i></div>
+      </div>
+
+      <div id="toasts" aria-live="polite"></div>
+
+      <aside id="mapCard" class="panel map-card">
+        <div class="map-head"><span>Mapa osiedla</span><span class="map-n">N</span></div>
+        <canvas id="minimap" width="360" height="360" aria-label="Minimapa osiedla"></canvas>
+        <div class="map-legend">
+          <span><i class="lg-dot lg-player"></i>Ty</span>
+          <span><i class="lg-dot lg-target"></i>Cel</span>
+          <span><i class="lg-dot lg-dog"></i>Pies przechodnia</span>
+          <span><i class="lg-dot lg-neutral"></i>Neutralny</span>
+        </div>
+      </aside>
+
+      <aside id="sidePanel" class="panel side-panel" aria-label="Zlecenia i ulepszenia">
+        <div class="panel-head">
+          <div class="tabs" role="tablist">
+            <button class="tab active" data-tab="jobs" role="tab" aria-selected="true">Zlecenia <span class="badge" id="adsBadge">0</span></button>
+            <button class="tab" data-tab="upgrades" role="tab" aria-selected="false">Ulepszenia</button>
+          </div>
+          <span class="sheet-title" id="sheetTitle">Zlecenia</span>
+          <button id="sheetClose" class="icon-btn light sheet-close" aria-label="Zamknij panel">×</button>
+        </div>
+        <div class="panel-scroll" id="panelScroll">
+          <div class="tab-pane" id="pane-jobs" role="tabpanel">
+            <section id="activeJobsSection" hidden>
+              <div class="section-head">
+                <h3>Aktywne zlecenia</h3>
+                <span class="count-pill" id="activeCount">0</span>
+              </div>
+              <div id="activeJobsList" class="stack"></div>
+            </section>
+            <section>
+              <div class="section-head">
+                <div>
+                  <h3>Ogłoszenia sąsiadów</h3>
+                  <p>Przyjmij psa, zaprowadź go w wybrane miejsce i odprowadź do domu.</p>
+                </div>
+              </div>
+              <div id="adsList" class="stack"></div>
+            </section>
+          </div>
+          <div class="tab-pane" id="pane-upgrades" role="tabpanel" hidden>
+            <div class="section-head">
+              <div>
+                <h3>Ulepszenia spacerowicza</h3>
+                <p>Inwestuj zarobione złote w tempo, pakiet i opanowanie psów.</p>
+              </div>
+            </div>
+            <div id="walletLine" class="wallet-line"></div>
+            <div id="upgradesList" class="stack"></div>
+          </div>
+        </div>
+      </aside>
+      <div id="sheetBackdrop"></div>
+
+      <nav id="mobileNav" aria-label="Nawigacja panelu">
+        <button class="nav-btn" data-tab="jobs">
+          <span class="nav-ico" data-icon="ads"></span>
+          <span>Zlecenia</span>
+          <span class="nav-badge" id="navAdsBadge">0</span>
+        </button>
+        <button class="nav-btn" data-tab="upgrades">
+          <span class="nav-ico" data-icon="upgrade"></span>
+          <span>Ulepszenia</span>
+        </button>
+      </nav>
+
+      <button id="prompt" class="prompt" hidden>
+        <span class="prompt-key" id="promptKey">E</span>
+        <span class="prompt-copy">
+          <b id="promptLabel"></b>
+          <small id="promptSub"></small>
+        </span>
+      </button>
+
+      <div id="touchControls">
+        <div id="joystick" aria-label="Joystick ruchu">
+          <div class="joy-base">
+            <span class="joy-tick t-up"></span>
+            <span class="joy-tick t-right"></span>
+            <span class="joy-tick t-down"></span>
+            <span class="joy-tick t-left"></span>
+          </div>
+          <div id="joyKnob" class="joy-knob"><span data-icon="paw"></span></div>
+        </div>
+        <button id="btnInteractTouch" class="touch-interact" hidden>
+          <span class="touch-ico" data-icon="paw"></span>
+          <span id="touchLabel">Akcja</span>
+        </button>
+      </div>
+
+      <div id="desktopHint" class="desktop-hint">
+        <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> ruch</span>
+        <span>przeciągnij myszą — kamera</span>
+        <span><kbd>E</kbd> akcja</span>
+        <span><kbd>Esc</kbd> pauza</span>
+      </div>
+
+      <!-- ── Ekran ładowania ───────────────────────────────── -->
+      <div id="loadingOverlay" class="overlay">
+        <div class="loading-card">
+          <span class="big-mark" data-icon="paw"></span>
+          <span class="eyebrow">Osiedle Zielonego Wzgórza</span>
+          <h1>Łapa w Łapę</h1>
+          <p>Przygotowujemy park, domy sąsiadów i stawy…</p>
+          <div class="load-track"><i id="loadBar"></i></div>
+          <small id="loadText">Wczytywanie tekstur PBR… 0%</small>
+        </div>
+      </div>
+
+      <!-- ── Ekran startowy ────────────────────────────────── -->
+      <div id="startOverlay" class="overlay start-overlay hidden">
+        <div class="start-card">
+          <span class="big-mark" data-icon="paw"></span>
+          <span class="eyebrow">Symulator spacerów z psami</span>
+          <h1>Łapa w Łapę</h1>
+          <p class="start-lead">
+            Zostań ulubionym wyprowadzaczem psów na Osiedlu Zielonego Wzgórza. Przyjmuj zlecenia od sąsiadów,
+            spaceruj z coraz większą sforą, sprzątaj po pupilach i rozwijaj swoje tempo.
+          </p>
+          <ul class="start-points">
+            <li>
+              <span class="point-ico" data-icon="ads"></span>
+              <div><b>Przyjmuj zlecenia</b><small>Ogłoszenia sąsiadów czekają w panelu. Im dalej i większy pies, tym wyższa stawka.</small></div>
+            </li>
+            <li>
+              <span class="point-ico" data-icon="paw"></span>
+              <div><b>Prowadź cały pakiet</b><small>Psy ciągną w różne strony. Więcej psów to wyższe zarobki, ale też trudniejszy spacer.</small></div>
+            </li>
+            <li>
+              <span class="point-ico" data-icon="warn"></span>
+              <div><b>Omijaj psy przechodniów</b><small>Pomarańczowa strefa wokół obcego psa oznacza kłopoty. Neutralni przechodnie chętnie zamienią z Tobą słowo.</small></div>
+            </li>
+          </ul>
+          <div class="start-controls">
+            <span class="desktop-only"><b>Sterowanie:</b> W A S D — ruch • mysz — kamera • E / Spacja — akcja • Esc — pauza</span>
+            <span class="touch-only"><b>Sterowanie:</b> lewy drążek — ruch • przeciągnij ekran — kamera • przycisk łapy — akcja</span>
+          </div>
+          <div class="start-actions">
+            <button id="btnStart" class="btn btn-primary btn-big">Rozpocznij spacer <span class="btn-ico" data-icon="arrow"></span></button>
+            <button id="btnStartHelp" class="btn btn-ghost">Jak grać?</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Pomoc ─────────────────────────────────────────── -->
+      <div id="helpModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+        <div class="modal-backdrop" data-close="help"></div>
+        <div class="modal-card help-card">
+          <button class="modal-close icon-btn light" data-close="help" aria-label="Zamknij">×</button>
+          <span class="eyebrow">Poradnik spacerowicza</span>
+          <h2 id="helpTitle">Jak grać w Łapę w Łapę</h2>
+          <div class="help-grid">
+            <section>
+              <span class="help-ico" data-icon="paw"></span>
+              <h4>Sterowanie</h4>
+              <p class="desktop-only"><b>Ruch:</b> W, A, S, D lub strzałki. <b>Kamera:</b> przeciągnij myszą po ekranie, przybliżaj kółkiem. <b>Akcja:</b> E lub Spacja. <b>Pauza:</b> Esc.</p>
+              <p class="touch-only"><b>Ruch:</b> lewy drążek dotykowy. <b>Kamera:</b> przeciągnij palcem po ekranie. <b>Akcja:</b> przycisk z łapą po prawej stronie, gdy pojawi się podpowiedź. Panel zleceń otworzysz z dolnego menu.</p>
+            </section>
+            <section>
+              <span class="help-ico" data-icon="ads"></span>
+              <h4>Zlecenia i zarobki</h4>
+              <p>Wybierz ogłoszenie w panelu i idź do domu sąsiada (żółty znacznik). Odbierz psa, zaprowadź go do wskazanego miejsca w parku (morski znacznik), a potem odprowadź pod dom (zielony znacznik). Im dłuższa trasa i większy pies, tym większa wypłata. Każdy kolejny pies w pakiecie daje +15% wynagrodzenia, ale psy mocniej ciągną i zwalniają tempo.</p>
+            </section>
+            <section>
+              <span class="help-ico" data-icon="clean"></span>
+              <h4>Sprzątanie i napiwki</h4>
+              <p>Podczas spaceru psy robią kupę. Podejdź do niej i posprzątaj — za każdą dostaniesz napiwek. Niesprzątnięte kupy zostawione do końca zlecenia obniżają wypłatę o 8% każda. Worek na odpady zwiększa zasięg sprzątania i wysokość napiwku.</p>
+            </section>
+            <section>
+              <span class="help-ico" data-icon="warn"></span>
+              <h4>Przechodnie i ich psy</h4>
+              <p>Na chodnikach i alejkach spotkasz przechodniów z psami — mają wokół siebie pomarańczową strefę. Wejdź w nią, a pies zareaguje: zostaniesz odepchnięty, a każde aktywne zlecenie straci 8% wypłaty (bez zleceń zapłacisz 2 zł grzywny). Omijaj ich szerokim łukiem. Neutralni przechodnie bez psów są nieszkodliwi — przywitają Cię i uśmiechną się, gdy prowadzisz pieski.</p>
+            </section>
+            <section>
+              <span class="help-ico" data-icon="upgrade"></span>
+              <h4>Ulepszenia</h4>
+              <p>W zakładce „Ulepszenia” kupisz lepsze buty (szybszy chód), dodatkową smycz (więcej psów naraz), smaczki (psy mniej ciągną), worek na odpady (lepsze sprzątanie) oraz wizytówki (wyższe stawki). Postęp zapisuje się automatycznie w przeglądarce.</p>
+            </section>
+            <section>
+              <span class="help-ico" data-icon="heart"></span>
+              <h4>Wskazówki</h4>
+              <p>Podążaj za kolorowymi znacznikami nad ziemią i strzałką na minimapie. Gdy zbliżasz się do psa przechodnia, u góry pojawi się ostrzeżenie — zawróć lub obejdź go. Odkrywaj park: Fontannę, Staw Łabędzi, Plac Zabaw i Psi Wybieg. Powodzenia na spacerze!</p>
+            </section>
+          </div>
+          <div class="help-foot">
+            <button class="btn btn-primary" data-close="help">Zrozumiałem, do spaceru!</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Menu / pauza ──────────────────────────────────── -->
+      <div id="menuModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="menuTitle">
+        <div class="modal-backdrop" data-close="menu"></div>
+        <div class="modal-card menu-card">
+          <button class="modal-close icon-btn light" data-close="menu" aria-label="Zamknij">×</button>
+          <span class="eyebrow">Pauza</span>
+          <h2 id="menuTitle">Menu spaceru</h2>
+          <div class="menu-stats" id="menuStats"></div>
+          <div class="menu-actions">
+            <button class="btn btn-primary" data-close="menu">Wróć do spaceru</button>
+            <button class="btn btn-ghost" id="menuSoundBtn">Dźwięk: włączony</button>
+            <button class="btn btn-ghost" id="menuHelpBtn">Jak grać?</button>
+            <button class="btn btn-danger" id="btnReset">Rozpocznij od nowa</button>
+          </div>
+          <p class="credits">Tekstury PBR: Poly Haven (CC0) • Czcionki: Fraunces i Manrope (SIL OFL) • Świat i postacie generowane proceduralnie w Three.js.</p>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
