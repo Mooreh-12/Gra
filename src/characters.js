@@ -1,10 +1,20 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { getFurTexture, furMaterial, standard, getCloudTexture } from './assets.js';
+import { mergeColoredBones, mergeByMaterial } from './optimize.js';
 
 // ─────────────────────────────────────────────────────────────
 //  Smoczek (dynamiczna lina) renderowany jako cienka tuba
 // ─────────────────────────────────────────────────────────────
+const _leashP = new THREE.Vector3();
+const _leashP1 = new THREE.Vector3();
+const _leashP2 = new THREE.Vector3();
+const _leashT = new THREE.Vector3();
+const _leashN = new THREE.Vector3();
+const _leashB = new THREE.Vector3();
+const _leashTmp = new THREE.Vector3();
+const _leashPrevT = new THREE.Vector3();
+
 export class Leash {
   constructor(scene, color = '#d24b34', radius = 0.013) {
     this.scene = scene;
@@ -12,28 +22,112 @@ export class Leash {
     this.material = new THREE.MeshStandardMaterial({
       color, roughness: 0.72, metalness: 0.02, envMapIntensity: 0.4,
     });
-    this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.material);
+    this.segments = 10;
+    this.radial = 5;
+    const count = (this.segments + 1) * (this.radial + 1);
+    this._positions = new Float32Array(count * 3);
+    this._normals = new Float32Array(count * 3);
+    const indices = [];
+    for (let j = 1; j <= this.segments; j++) {
+      for (let i = 1; i <= this.radial; i++) {
+        const a = (this.radial + 1) * (j - 1) + (i - 1);
+        const b = (this.radial + 1) * j + (i - 1);
+        const c = (this.radial + 1) * j + i;
+        const d = (this.radial + 1) * (j - 1) + i;
+        indices.push(a, b, d, b, c, d);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(this._positions, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    const norAttr = new THREE.BufferAttribute(this._normals, 3);
+    norAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', posAttr);
+    geo.setAttribute('normal', norAttr);
+    geo.setIndex(indices);
+    this._geo = geo;
+    this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.castShadow = true;
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 2;
     scene.add(this.mesh);
-    this._ctrl = new THREE.Vector3();
+    this._initialized = false;
   }
 
   update(start, end, slack = 1) {
-    const dist = start.distanceTo(end);
+    const P = _leashP, P1 = _leashP1, P2 = _leashP2;
+    P.copy(start);
+    P2.copy(end);
+    const dist = P.distanceTo(P2);
+    if (dist < 1e-4) return;
     const sag = THREE.MathUtils.clamp(0.06 + dist * 0.05, 0.03, 0.55) * slack;
-    this._ctrl.copy(start).add(end).multiplyScalar(0.5);
-    this._ctrl.y = (start.y + end.y) * 0.5 - sag * 2;
-    const curve = new THREE.QuadraticBezierCurve3(start, this._ctrl, end);
-    const geo = new THREE.TubeGeometry(curve, 12, this.radius, 5, false);
-    if (this.mesh.geometry) this.mesh.geometry.dispose();
-    this.mesh.geometry = geo;
+    P1.copy(P).add(P2).multiplyScalar(0.5);
+    P1.y = (P.y + P2.y) * 0.5 - sag * 2;
+
+    const segs = this.segments, radial = this.radial;
+    const pos = this._positions, nor = this._normals;
+    const r = this.radius;
+
+    // styczna początkowa → normalna startowa
+    _leashT.subVectors(P1, P).multiplyScalar(2);
+    if (_leashT.lengthSq() < 1e-8) _leashT.set(0, 1, 0);
+    _leashT.normalize();
+    const ax = Math.abs(_leashT.x), ay = Math.abs(_leashT.y), az = Math.abs(_leashT.z);
+    if (ax <= ay && ax <= az) _leashN.set(0, -_leashT.z, _leashT.y);
+    else if (ay <= az) _leashN.set(-_leashT.z, 0, _leashT.x);
+    else _leashN.set(-_leashT.y, _leashT.x, 0);
+    _leashN.normalize();
+    _leashPrevT.copy(_leashT);
+
+    for (let j = 0; j <= segs; j++) {
+      const t = j / segs;
+      const it = 1 - t;
+      // punkt na krzywej Béziera (stopień 2)
+      const px = it * it * P.x + 2 * it * t * P1.x + t * t * P2.x;
+      const py = it * it * P.y + 2 * it * t * P1.y + t * t * P2.y;
+      const pz = it * it * P.z + 2 * it * t * P1.z + t * t * P2.z;
+      // styczna
+      _leashT.set(
+        (P1.x - P.x) * 2 * it + (P2.x - P1.x) * 2 * t,
+        (P1.y - P.y) * 2 * it + (P2.y - P1.y) * 2 * t,
+        (P1.z - P.z) * 2 * it + (P2.z - P1.z) * 2 * t,
+      );
+      if (_leashT.lengthSq() < 1e-8) _leashT.copy(_leashPrevT);
+      else _leashT.normalize();
+      // transport równoległy normalnej
+      if (j > 0) {
+        const dot = _leashN.dot(_leashT);
+        _leashN.addScaledVector(_leashT, -dot);
+        if (_leashN.lengthSq() < 1e-8) {
+          if (ax <= ay && ax <= az) _leashN.set(0, -_leashT.z, _leashT.y);
+          else if (ay <= az) _leashN.set(-_leashT.z, 0, _leashT.x);
+          else _leashN.set(-_leashT.y, _leashT.x, 0);
+        }
+        _leashN.normalize();
+      }
+      _leashB.crossVectors(_leashT, _leashN).normalize();
+      _leashPrevT.copy(_leashT);
+      for (let i = 0; i <= radial; i++) {
+        const v = (i / radial) * Math.PI * 2;
+        const cx = Math.cos(v), sx = Math.sin(v);
+        _leashTmp.set(0, 0, 0).addScaledVector(_leashN, cx).addScaledVector(_leashB, sx);
+        const idx = (j * (radial + 1) + i) * 3;
+        pos[idx] = px + _leashTmp.x * r;
+        pos[idx + 1] = py + _leashTmp.y * r;
+        pos[idx + 2] = pz + _leashTmp.z * r;
+        nor[idx] = _leashTmp.x;
+        nor[idx + 1] = _leashTmp.y;
+        nor[idx + 2] = _leashTmp.z;
+      }
+    }
+    this._geo.attributes.position.needsUpdate = true;
+    this._geo.attributes.normal.needsUpdate = true;
+    this._initialized = true;
   }
 
   dispose() {
     this.scene.remove(this.mesh);
-    if (this.mesh.geometry) this.mesh.geometry.dispose();
+    this._geo.dispose();
     this.material.dispose();
   }
 }
@@ -91,39 +185,43 @@ export function createHuman(opts = {}) {
     const hip = new THREE.Group();
     hip.position.set(side * 0.095, 0.91, 0);
     visual.add(hip);
-    add(hip, new THREE.CapsuleGeometry(0.077, 0.25, 4, 10), M.pants, 0, -0.21, 0);
+    add(hip, new THREE.CapsuleGeometry(0.077, 0.25, 3, 7), M.pants, 0, -0.21, 0);
     const knee = new THREE.Group();
     knee.position.set(0, -0.42, 0);
     hip.add(knee);
-    add(knee, new THREE.CapsuleGeometry(0.062, 0.25, 4, 10), M.pants, 0, -0.19, 0);
-    add(knee, new RoundedBoxGeometry(0.125, 0.11, 0.265, 4, 0.045), M.shoes, 0, -0.378, 0.055);
-    add(knee, new RoundedBoxGeometry(0.132, 0.036, 0.275, 3, 0.018), M.sole, 0, -0.432, 0.055);
+    add(knee, new THREE.CapsuleGeometry(0.062, 0.25, 3, 7), M.pants, 0, -0.19, 0);
+    add(knee, new RoundedBoxGeometry(0.125, 0.11, 0.265, 2, 0.045), M.shoes, 0, -0.378, 0.055);
+    add(knee, new RoundedBoxGeometry(0.132, 0.036, 0.275, 1, 0.018), M.sole, 0, -0.432, 0.055);
     // nosek buta
-    add(knee, new RoundedBoxGeometry(0.11, 0.055, 0.07, 3, 0.025), M.sole, 0, -0.405, 0.178);
+    add(knee, new RoundedBoxGeometry(0.11, 0.055, 0.07, 1, 0.025), M.sole, 0, -0.405, 0.178);
     return { hip, knee };
   };
   const legL = makeLeg(-1);
   const legR = makeLeg(1);
 
   // ── miednica i tors ───────────────────────────────────────
-  add(visual, new RoundedBoxGeometry(0.335, 0.23, 0.235, 5, 0.085), M.pants, 0, 0.945, 0);
-  const torso = add(visual, new RoundedBoxGeometry(0.425, 0.56, 0.255, 7, 0.115), M.jacket, 0, 1.255, 0);
+  add(visual, new RoundedBoxGeometry(0.335, 0.23, 0.235, 2, 0.085), M.pants, 0, 0.945, 0);
+  const torso = new THREE.Group();
+  torso.position.set(0, 1.255, 0);
+  visual.add(torso);
+  add(torso, new RoundedBoxGeometry(0.425, 0.56, 0.255, 3, 0.115), M.jacket, 0, 0, 0);
+  const ty = (y) => y - 1.255;
   // ściągacz przy dole kurtki
-  add(visual, new RoundedBoxGeometry(0.418, 0.075, 0.25, 4, 0.035), M.jacketDark, 0, 0.995, 0);
+  add(torso, new RoundedBoxGeometry(0.418, 0.075, 0.25, 2, 0.035), M.jacketDark, 0, ty(0.995), 0);
   // zamek błyskawiczny
-  add(visual, new THREE.BoxGeometry(0.018, 0.49, 0.015), M.dark, 0, 1.255, 0.128);
-  add(visual, new THREE.BoxGeometry(0.034, 0.055, 0.024), M.band, 0, 1.47, 0.132);
+  add(torso, new THREE.BoxGeometry(0.018, 0.49, 0.015), M.dark, 0, 0, 0.128);
+  add(torso, new THREE.BoxGeometry(0.034, 0.055, 0.024), M.band, 0, ty(1.47), 0.132);
   // odblaskowa taśma
-  add(visual, new THREE.BoxGeometry(0.39, 0.034, 0.012), M.band, 0, 1.165, 0.13);
-  add(visual, new THREE.BoxGeometry(0.39, 0.034, 0.012), M.band, 0, 1.14, 0.13);
+  add(torso, new THREE.BoxGeometry(0.39, 0.034, 0.012), M.band, 0, ty(1.165), 0.13);
+  add(torso, new THREE.BoxGeometry(0.39, 0.034, 0.012), M.band, 0, ty(1.14), 0.13);
   // naszywka
-  const patch = add(visual, new THREE.BoxGeometry(0.085, 0.058, 0.012), M.jacketDark, -0.125, 1.365, 0.132);
+  const patch = add(torso, new THREE.BoxGeometry(0.085, 0.058, 0.012), M.jacketDark, -0.125, ty(1.365), 0.132);
   add(patch, new THREE.BoxGeometry(0.045, 0.012, 0.014), M.band, 0, 0.0, 0.004);
   // kieszenie
-  add(visual, new RoundedBoxGeometry(0.11, 0.075, 0.02, 3, 0.02), M.jacketDark, -0.115, 1.075, 0.126);
-  add(visual, new RoundedBoxGeometry(0.11, 0.075, 0.02, 3, 0.02), M.jacketDark, 0.115, 1.075, 0.126);
+  add(torso, new RoundedBoxGeometry(0.11, 0.075, 0.02, 1, 0.02), M.jacketDark, -0.115, ty(1.075), 0.126);
+  add(torso, new RoundedBoxGeometry(0.11, 0.075, 0.02, 1, 0.02), M.jacketDark, 0.115, ty(1.075), 0.126);
   // kołnierz
-  const collar = add(visual, new THREE.TorusGeometry(0.1, 0.035, 9, 22), M.jacketDark, 0, 1.53, -0.005);
+  const collar = add(torso, new THREE.TorusGeometry(0.1, 0.035, 6, 14), M.jacketDark, 0, ty(1.53), -0.005);
   collar.rotation.x = Math.PI / 2;
   collar.scale.set(1.08, 0.95, 1);
 
@@ -132,15 +230,15 @@ export function createHuman(opts = {}) {
   if (o.hasBackpack) {
     backpack = new THREE.Group();
     visual.add(backpack);
-    add(backpack, new RoundedBoxGeometry(0.34, 0.42, 0.19, 5, 0.085), standard(o.backpack, 0.88), 0, 1.27, -0.215);
-    add(backpack, new RoundedBoxGeometry(0.26, 0.2, 0.075, 4, 0.04), standard(new THREE.Color(o.backpack).multiplyScalar(0.8), 0.9), 0, 1.18, -0.32);
-    add(backpack, new RoundedBoxGeometry(0.3, 0.055, 0.2, 3, 0.03), standard(new THREE.Color(o.backpack).multiplyScalar(0.7), 0.9), 0, 1.48, -0.215);
+    add(backpack, new RoundedBoxGeometry(0.34, 0.42, 0.19, 2, 0.085), standard(o.backpack, 0.88), 0, 1.27, -0.215);
+    add(backpack, new RoundedBoxGeometry(0.26, 0.2, 0.075, 1, 0.04), standard(new THREE.Color(o.backpack).multiplyScalar(0.8), 0.9), 0, 1.18, -0.32);
+    add(backpack, new RoundedBoxGeometry(0.3, 0.055, 0.2, 1, 0.03), standard(new THREE.Color(o.backpack).multiplyScalar(0.7), 0.9), 0, 1.48, -0.215);
     for (const sx of [-1, 1]) {
       add(backpack, new THREE.BoxGeometry(0.04, 0.46, 0.03), M.jacketDark, sx * 0.13, 1.34, -0.11);
       add(backpack, new THREE.BoxGeometry(0.038, 0.42, 0.028), standard(0x2d3a32, 0.9), sx * 0.135, 1.3, 0.118);
     }
     // rolka worków na smycze
-    const roll = add(backpack, new THREE.CylinderGeometry(0.042, 0.042, 0.24, 10), standard(0x6f9c5a, 0.85), -0.195, 1.07, -0.265);
+    const roll = add(backpack, new THREE.CylinderGeometry(0.042, 0.042, 0.24, 8), standard(0x6f9c5a, 0.85), -0.195, 1.07, -0.265);
     roll.rotation.z = Math.PI / 2;
   }
 
@@ -150,14 +248,14 @@ export function createHuman(opts = {}) {
     shoulder.position.set(side * 0.25, 1.435, 0);
     shoulder.rotation.z = side * 0.1;
     visual.add(shoulder);
-    add(shoulder, new THREE.SphereGeometry(0.078, 12, 10), M.jacket, 0, 0.005, 0);
-    add(shoulder, new THREE.CapsuleGeometry(0.062, 0.215, 4, 10), M.jacket, 0, -0.15, 0);
+    add(shoulder, new THREE.SphereGeometry(0.078, 8, 6), M.jacket, 0, 0.005, 0);
+    add(shoulder, new THREE.CapsuleGeometry(0.062, 0.215, 2, 7), M.jacket, 0, -0.15, 0);
     const elbow = new THREE.Group();
     elbow.position.set(0, -0.305, 0);
     shoulder.add(elbow);
-    add(elbow, new THREE.CapsuleGeometry(0.054, 0.21, 4, 10), M.jacket, 0, -0.145, 0);
-    add(elbow, new THREE.CylinderGeometry(0.058, 0.058, 0.045, 12), M.jacketDark, 0, -0.27, 0);
-    const hand = add(elbow, new THREE.SphereGeometry(0.06, 12, 10), M.skin, 0, -0.33, 0.008);
+    add(elbow, new THREE.CapsuleGeometry(0.054, 0.21, 2, 7), M.jacket, 0, -0.145, 0);
+    add(elbow, new THREE.CylinderGeometry(0.058, 0.058, 0.045, 8), M.jacketDark, 0, -0.27, 0);
+    const hand = add(elbow, new THREE.SphereGeometry(0.06, 8, 6), M.skin, 0, -0.33, 0.008);
     hand.scale.set(0.84, 1.12, 0.94);
     return { shoulder, elbow };
   };
@@ -165,38 +263,38 @@ export function createHuman(opts = {}) {
   const armR = makeArm(1);
 
   // ── szyja i głowa ─────────────────────────────────────────
-  add(visual, new THREE.CylinderGeometry(0.052, 0.06, 0.12, 12), M.skin, 0, 1.55, 0);
+  add(visual, new THREE.CylinderGeometry(0.052, 0.06, 0.12, 8), M.skin, 0, 1.55, 0);
   const head = new THREE.Group();
   head.position.set(0, 1.56, 0);
   visual.add(head);
-  const skull = add(head, new THREE.SphereGeometry(0.125, 26, 20), M.skin, 0, 0.095, 0.005);
+  const skull = add(head, new THREE.SphereGeometry(0.125, 16, 12), M.skin, 0, 0.095, 0.005);
   skull.scale.set(1.0, 1.13, 0.98);
-  add(head, new THREE.SphereGeometry(0.075, 16, 12), M.skin, 0, 0.035, 0.05).scale.set(1.0, 0.82, 0.92);
+  add(head, new THREE.SphereGeometry(0.075, 10, 8), M.skin, 0, 0.035, 0.05).scale.set(1.0, 0.82, 0.92);
   for (const sx of [-1, 1]) {
-    add(head, new THREE.SphereGeometry(0.034, 12, 10), M.skinShade, sx * 0.123, 0.095, -0.002).scale.set(0.52, 1.0, 0.8);
-    const eye = add(head, new THREE.SphereGeometry(0.022, 12, 10), M.white, sx * 0.044, 0.118, 0.108);
+    add(head, new THREE.SphereGeometry(0.034, 8, 6), M.skinShade, sx * 0.123, 0.095, -0.002).scale.set(0.52, 1.0, 0.8);
+    const eye = add(head, new THREE.SphereGeometry(0.022, 8, 6), M.white, sx * 0.044, 0.118, 0.108);
     eye.scale.set(1, 0.9, 0.5);
     eye.castShadow = false;
-    const iris = add(head, new THREE.SphereGeometry(0.0115, 10, 8), M.iris, sx * 0.044, 0.118, 0.119);
+    const iris = add(head, new THREE.SphereGeometry(0.0115, 6, 5), M.iris, sx * 0.044, 0.118, 0.119);
     iris.scale.set(1, 1, 0.45);
     iris.castShadow = false;
     const brow = add(head, new THREE.BoxGeometry(0.05, 0.01, 0.013), M.hair, sx * 0.044, 0.153, 0.114);
     brow.rotation.z = -sx * 0.1;
     brow.castShadow = false;
   }
-  const nose = add(head, new THREE.SphereGeometry(0.022, 12, 10), M.skinShade, 0, 0.087, 0.128);
+  const nose = add(head, new THREE.SphereGeometry(0.022, 8, 6), M.skinShade, 0, 0.087, 0.128);
   nose.scale.set(0.8, 1.0, 0.95);
   add(head, new THREE.BoxGeometry(0.045, 0.007, 0.012), M.lip, 0, 0.048, 0.121).castShadow = false;
 
   // włosy (widoczne pod czapką lub zamiast niej)
   const hairMat = M.hair;
-  const hairBack = add(head, new THREE.SphereGeometry(0.131, 22, 16), hairMat, 0, 0.136, -0.038);
+  const hairBack = add(head, new THREE.SphereGeometry(0.131, 14, 10), hairMat, 0, 0.136, -0.038);
   hairBack.scale.set(1.03, 0.98, 1.0);
   for (const sx of [-1, 1]) {
-    add(head, new THREE.SphereGeometry(0.042, 12, 10), hairMat, sx * 0.112, 0.065, -0.02).scale.set(0.65, 1.15, 1.0);
+    add(head, new THREE.SphereGeometry(0.042, 8, 6), hairMat, sx * 0.112, 0.065, -0.02).scale.set(0.65, 1.15, 1.0);
   }
   // grzywka
-  const fringe = add(head, new THREE.SphereGeometry(0.105, 16, 10), hairMat, 0, 0.19, 0.035);
+  const fringe = add(head, new THREE.SphereGeometry(0.105, 10, 6), hairMat, 0, 0.19, 0.035);
   fringe.scale.set(1.12, 0.45, 0.72);
   fringe.castShadow = false;
 
@@ -204,21 +302,21 @@ export function createHuman(opts = {}) {
   if (o.beanie) {
     hat = new THREE.Group();
     head.add(hat);
-    const crown = add(hat, new THREE.SphereGeometry(0.139, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.62), standard(o.beanie, 0.94, 0, { side: THREE.DoubleSide }), 0, 0.13, -0.008);
+    const crown = add(hat, new THREE.SphereGeometry(0.139, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62), standard(o.beanie, 0.94, 0, { side: THREE.DoubleSide }), 0, 0.13, -0.008);
     crown.scale.set(1.02, 1.05, 1.03);
-    const cuff = add(hat, new THREE.TorusGeometry(0.128, 0.03, 10, 26), standard(new THREE.Color(o.beanie).multiplyScalar(1.14), 0.95), 0, 0.138, -0.008);
+    const cuff = add(hat, new THREE.TorusGeometry(0.128, 0.03, 6, 16), standard(new THREE.Color(o.beanie).multiplyScalar(1.14), 0.95), 0, 0.138, -0.008);
     cuff.rotation.x = Math.PI / 2;
     cuff.scale.set(1.0, 0.97, 1.0);
-    const pom = add(hat, new THREE.SphereGeometry(0.042, 14, 12), standard(o.pom, 0.95), 0, 0.315, -0.012);
+    const pom = add(hat, new THREE.SphereGeometry(0.042, 8, 6), standard(o.pom, 0.95), 0, 0.315, -0.012);
     pom.scale.set(1, 0.95, 1);
     // ukryj grzywkę pod czapką
     fringe.visible = false;
   } else if (o.cap) {
     hat = new THREE.Group();
     head.add(hat);
-    const crown = add(hat, new THREE.SphereGeometry(0.136, 22, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), standard(o.cap, 0.88), 0, 0.14, -0.005);
+    const crown = add(hat, new THREE.SphereGeometry(0.136, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), standard(o.cap, 0.88), 0, 0.14, -0.005);
     crown.scale.set(1.02, 0.92, 1.04);
-    const brim = add(hat, new THREE.CylinderGeometry(0.13, 0.13, 0.018, 20, 1, false, 0, Math.PI), standard(new THREE.Color(o.cap).multiplyScalar(0.85), 0.9), 0, 0.155, 0.095);
+    const brim = add(hat, new THREE.CylinderGeometry(0.13, 0.13, 0.018, 12, 1, false, 0, Math.PI), standard(new THREE.Color(o.cap).multiplyScalar(0.85), 0.9), 0, 0.155, 0.095);
     brim.rotation.y = -Math.PI / 2;
     brim.rotation.x = 0.12;
     brim.scale.set(1, 1, 0.95);
@@ -227,7 +325,7 @@ export function createHuman(opts = {}) {
 
   if (o.bag) {
     const bagMat = standard(o.bag, 0.85);
-    add(visual, new RoundedBoxGeometry(0.085, 0.29, 0.3, 4, 0.035), bagMat, -0.335, 0.92, 0.0);
+    add(visual, new RoundedBoxGeometry(0.085, 0.29, 0.3, 2, 0.035), bagMat, -0.335, 0.92, 0.0);
     add(visual, new THREE.BoxGeometry(0.025, 0.46, 0.03), standard(new THREE.Color(o.bag).multiplyScalar(0.62), 0.86), -0.31, 1.2, -0.05).rotation.x = -0.05;
     add(visual, new THREE.BoxGeometry(0.025, 0.46, 0.03), standard(new THREE.Color(o.bag).multiplyScalar(0.62), 0.86), -0.31, 1.2, 0.05).rotation.x = 0.05;
   }
@@ -236,6 +334,12 @@ export function createHuman(opts = {}) {
   root.traverse((m) => {
     if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; }
   });
+  // scal stałe części każdej kości w jeden pociągnięty pędzel (mniej draw calls)
+  mergeColoredBones([
+    visual, torso, head,
+    legL.hip, legR.hip, legL.knee, legR.knee,
+    armL.shoulder, armR.shoulder, armL.elbow, armR.elbow,
+  ]);
 
   return {
     root, visual, torso, head, hat, backpack,
@@ -294,8 +398,8 @@ export function updateHumanRig(rig, dt, speed, opts = {}) {
 // ─────────────────────────────────────────────────────────────
 //  Pies — proceduralny, rasowy model z animacją
 // ─────────────────────────────────────────────────────────────
-const sphereGeo = new THREE.SphereGeometry(1, 22, 16);
-const sphereLow = new THREE.SphereGeometry(1, 14, 10);
+const sphereGeo = new THREE.SphereGeometry(1, 14, 10);
+const sphereLow = new THREE.SphereGeometry(1, 10, 7);
 const collarColors = [0xd34832, 0x1f7b84, 0xd5a02d, 0x6d4d9c, 0x3a6fb0, 0xb8507f];
 
 export function createDogMesh(breed, opts = {}) {
@@ -353,13 +457,13 @@ export function createDogMesh(breed, opts = {}) {
   }
 
   // ── szyja, obroża, głowa ──────────────────────────────────
-  const neck = add(body, new THREE.CapsuleGeometry(0.108 * gir, 0.19, 4, 12), fur, 1, 1, 1, 0, 0.2, 0.31 * len);
+  const neck = add(body, new THREE.CapsuleGeometry(0.108 * gir, 0.19, 3, 7), fur, 1, 1, 1, 0, 0.2, 0.31 * len);
   neck.rotation.x = 0.74;
   add(body, sphereGeo, light, 0.125 * gir, 0.17 * gir, 0.12 * len, 0, 0.115, 0.35 * len); // kryza
 
-  const collar = add(body, new THREE.CylinderGeometry(0.118 * gir + 0.008, 0.128 * gir + 0.008, 0.06, 20, 1, true), collarMat, 1, 1, 1, 0, 0.255, 0.39 * len);
+  const collar = add(body, new THREE.CylinderGeometry(0.118 * gir + 0.008, 0.128 * gir + 0.008, 0.06, 10, 1, true), collarMat, 1, 1, 1, 0, 0.255, 0.39 * len);
   collar.rotation.x = 0.74;
-  const tag = add(body, new THREE.SphereGeometry(0.03, 10, 8), tagMat, 1, 0.55, 1, 0.02, 0.165, 0.47 * len);
+  const tag = add(body, new THREE.SphereGeometry(0.03, 6, 5), tagMat, 1, 0.55, 1, 0.02, 0.165, 0.47 * len);
   tag.castShadow = false;
 
   const leashAnchor = new THREE.Object3D();
@@ -403,17 +507,19 @@ export function createDogMesh(breed, opts = {}) {
   nose.castShadow = true;
 
   // oczy i brwi
+  const eyeWhiteMat = standard(0xffffff, 0.2);
   for (const sx of [-1, 1]) {
     addNoShadow(head, sphereLow, light, 0.036, 0.02, 0.03, sx * 0.078, 0.135, 0.152);
     const eye = addNoShadow(head, sphereLow, eyeMat, 0.027, 0.03, 0.025, sx * 0.076, 0.085, 0.172);
     eye.castShadow = false;
-    addNoShadow(head, sphereLow, standard(0xffffff, 0.2), 0.0075, 0.0085, 0.006, sx * 0.068, 0.098, 0.193);
+    addNoShadow(head, sphereLow, eyeWhiteMat, 0.0075, 0.0085, 0.006, sx * 0.068, 0.098, 0.193);
     // brew
     const brow = addNoShadow(head, sphereLow, light, 0.033, 0.014, 0.022, sx * 0.074, 0.137, 0.15);
     brow.rotation.z = -sx * 0.25;
   }
 
   // uszy
+  const innerEarMat = standard(0x9c6a60, 0.9);
   const ears = [];
   for (const sx of [-1, 1]) {
     const ear = new THREE.Group();
@@ -421,7 +527,7 @@ export function createDogMesh(breed, opts = {}) {
     head.add(ear);
     if (breed.ear === 'floppy') {
       const es = breed.earSize;
-      const m = add(ear, new RoundedBoxGeometry(0.085 * es, 0.23 * es, 0.05, 5, 0.028), fur2, 1, 1, 1, sx * 0.018, -0.095 * es, 0.005);
+      const m = add(ear, new RoundedBoxGeometry(0.085 * es, 0.23 * es, 0.05, 2, 0.028), fur2, 1, 1, 1, sx * 0.018, -0.095 * es, 0.005);
       m.rotation.z = sx * 0.16;
       m.rotation.x = 0.1;
     } else if (breed.ear === 'bat') {
@@ -429,15 +535,15 @@ export function createDogMesh(breed, opts = {}) {
       const m = add(ear, sphereGeo, fur, 0.07 * es, 0.145 * es, 0.045, sx * 0.025, 0.085 * es, 0);
       m.rotation.z = -sx * 0.3;
     } else if (breed.ear === 'semi') {
-      const m = add(ear, new THREE.ConeGeometry(0.066, 0.18, 10), fur, 1, 1, 0.75, sx * 0.018, 0.075, 0);
+      const m = add(ear, new THREE.ConeGeometry(0.066, 0.18, 8), fur, 1, 1, 0.75, sx * 0.018, 0.075, 0);
       m.rotation.z = -sx * 0.52;
     } else {
       const es = breed.earSize;
-      const m = add(ear, new THREE.ConeGeometry(0.077 * es, 0.21 * es, 12), fur, 1, 1, 0.8, sx * 0.012, 0.105 * es, -0.005);
+      const m = add(ear, new THREE.ConeGeometry(0.077 * es, 0.21 * es, 8), fur, 1, 1, 0.8, sx * 0.012, 0.105 * es, -0.005);
       m.rotation.z = -sx * 0.2;
       m.rotation.x = -0.08;
       // wnętrze ucha
-      const inner = addNoShadow(ear, new THREE.ConeGeometry(0.045 * es, 0.145 * es, 10), standard(0x9c6a60, 0.9), 1, 1, 0.45, sx * 0.012, 0.098 * es, 0.015);
+      const inner = addNoShadow(ear, new THREE.ConeGeometry(0.045 * es, 0.145 * es, 7), innerEarMat, 1, 1, 0.45, sx * 0.012, 0.098 * es, 0.015);
       inner.rotation.z = -sx * 0.2;
       inner.rotation.x = -0.08;
     }
@@ -451,11 +557,11 @@ export function createDogMesh(breed, opts = {}) {
   body.add(tail);
   const style = breed.tail;
   if (style === 'pom') {
-    add(tail, new THREE.CapsuleGeometry(0.045, 0.08, 4, 8), fur, 1, 1, 1, 0, 0.07, 0);
+    add(tail, new THREE.CapsuleGeometry(0.045, 0.08, 2, 6), fur, 1, 1, 1, 0, 0.07, 0);
     add(tail, sphereLow, breed.fluffy > 0.5 ? light : fur, 0.085, 0.09, 0.085, 0, 0.17, 0);
     tail.rotation.x = -0.35;
   } else if (style === 'curl') {
-    const curl = add(tail, new THREE.TorusGeometry(0.145, 0.052, 9, 20, Math.PI * 1.3), fur);
+    const curl = add(tail, new THREE.TorusGeometry(0.145, 0.052, 6, 12, Math.PI * 1.3), fur);
     curl.rotation.set(0, Math.PI / 2, Math.PI * 0.52);
     curl.position.set(0, 0.09, -0.035);
     tail.rotation.x = 0;
@@ -465,7 +571,7 @@ export function createDogMesh(breed, opts = {}) {
     const tilt = saber ? -1.02 : style === 'curl' ? -0.8 : -1.12;
     tail.rotation.x = tilt;
     const tlen = feather ? 0.36 : saber ? 0.37 : 0.31;
-    add(tail, new THREE.CapsuleGeometry(feather || saber ? 0.058 : 0.047, tlen, 4, 9), fur, 1, 1, 1, 0, 0.05 + tlen * 0.5, 0);
+    add(tail, new THREE.CapsuleGeometry(feather || saber ? 0.058 : 0.047, tlen, 2, 7), fur, 1, 1, 1, 0, 0.05 + tlen * 0.5, 0);
     if (feather) {
       add(tail, sphereLow, light, 0.085, 0.16, 0.085, 0, 0.05 + tlen * 0.86, 0);
     } else if (saber) {
@@ -492,18 +598,20 @@ export function createDogMesh(breed, opts = {}) {
     const upperLen = 0.2 * legScale;
     const lowerLen = 0.19 * legScale;
     const lthick = thick * (0.86 + 0.14 * legScale);
-    add(pivot, new THREE.CapsuleGeometry(lthick, upperLen, 4, 9), fur, 1, 1, 1, 0, -upperLen * 0.5 - 0.02, 0);
+    add(pivot, new THREE.CapsuleGeometry(lthick, upperLen, 2, 7), fur, 1, 1, 1, 0, -upperLen * 0.5 - 0.02, 0);
     const knee = new THREE.Group();
     knee.position.set(0, -upperLen - 0.02, 0);
     pivot.add(knee);
     const lowerMat = (breed.socks && (name === 'FL' || name === 'FR' || name === 'BR')) ? light : fur;
-    add(knee, new THREE.CapsuleGeometry(lthick * 0.82, lowerLen, 4, 9), lowerMat, 1, 1, 1, 0, -lowerLen * 0.5, 0);
-    const paw = add(knee, new RoundedBoxGeometry(0.115 * (0.9 + 0.1 * gir), 0.068, 0.165, 4, 0.032), breed.socks ? light : fur, 1, 1, 1, 0, -lowerLen - 0.012, 0.03);
+    add(knee, new THREE.CapsuleGeometry(lthick * 0.82, lowerLen, 2, 7), lowerMat, 1, 1, 1, 0, -lowerLen * 0.5, 0);
+    const paw = add(knee, new RoundedBoxGeometry(0.115 * (0.9 + 0.1 * gir), 0.068, 0.165, 2, 0.032), breed.socks ? light : fur, 1, 1, 1, 0, -lowerLen - 0.012, 0.03);
     paw.castShadow = true;
     legs.push({ pivot, knee, name, off, upper: upperLen, lower: lowerLen });
   }
 
   root.traverse((m) => { if (m.isMesh) m.castShadow = true; });
+  // scal siatki o tym samym materiale w obrębie każdej kości
+  mergeByMaterial([body, head, tail, ...ears, ...legs.flatMap((l) => [l.pivot, l.knee])]);
 
   return {
     root, visual, body, head, tail, ears, legs, leashAnchor, breed, size: breed.size,

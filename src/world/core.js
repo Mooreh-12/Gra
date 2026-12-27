@@ -68,7 +68,7 @@ export function createContext(scene, renderer, assets) {
   const flowerData = [];
   const rng = makeRng(778899);
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
-  const unitSphere = new THREE.SphereGeometry(1, 18, 14);
+  const unitSphere = new THREE.SphereGeometry(1, 12, 10);
 
   const leafBump = cloneTexture(getLeafBumpTexture(), 3, 3);
   const leafMat = (color, rough = 0.93) => new THREE.MeshStandardMaterial({
@@ -170,7 +170,7 @@ export function createContext(scene, renderer, assets) {
     return m;
   };
   const rbox = (parent, mat, w, h, d, radius, x = 0, y = 0, z = 0, opts = {}) => {
-    const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 4, radius), mat);
+    const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, opts.seg ?? 2, radius), mat);
     m.position.set(x, y, z);
     if (opts.rot) m.rotation.set(opts.rot[0], opts.rot[1], opts.rot[2]);
     m.castShadow = opts.cast ?? true;

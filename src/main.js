@@ -424,18 +424,9 @@ function rrPath(c, x, y, w, h, r) {
   c.closePath();
 }
 
-function drawMinimap(time) {
-  if (!mmCtx || !game) return;
-  if (lastMinimapDraw >= 0 && time - lastMinimapDraw < 1 / 30) return;
-  lastMinimapDraw = time;
+let mmBgCanvas = null;
 
-  const c = mmCtx;
-  const W = mmCanvas.width;
-  const H = mmCanvas.height;
-  const S = W / (MAP_HALF * 2);
-  const X = (x) => (x + MAP_HALF) * S;
-  const Y = (z) => (z + MAP_HALF) * S;
-
+function buildMinimapBackground(c, W, H, S, X, Y) {
   // tło trawy
   const bg = c.createLinearGradient(0, 0, W, H);
   bg.addColorStop(0, '#88a56b');
@@ -573,6 +564,33 @@ function drawMinimap(time) {
     c.fill();
   }
 
+  // ramka
+  c.strokeStyle = 'rgba(10, 28, 22, 0.26)';
+  c.lineWidth = 3;
+  c.strokeRect(1.5, 1.5, W - 3, H - 3);
+}
+
+function drawMinimap(time) {
+  if (!mmCtx || !game) return;
+  if (lastMinimapDraw >= 0 && time - lastMinimapDraw < 1 / 30) return;
+  lastMinimapDraw = time;
+
+  const c = mmCtx;
+  const W = mmCanvas.width;
+  const H = mmCanvas.height;
+  const S = W / (MAP_HALF * 2);
+  const X = (x) => (x + MAP_HALF) * S;
+  const Y = (z) => (z + MAP_HALF) * S;
+
+  // statyczne tło (drogi, park, budynki) rysowane raz i buforowane
+  if (!mmBgCanvas || mmBgCanvas.width !== W || mmBgCanvas.height !== H) {
+    mmBgCanvas = document.createElement('canvas');
+    mmBgCanvas.width = W;
+    mmBgCanvas.height = H;
+    buildMinimapBackground(mmBgCanvas.getContext('2d'), W, H, S, X, Y);
+  }
+  c.drawImage(mmBgCanvas, 0, 0);
+
   // cele aktywnych zleceń
   const pulse = 0.5 + 0.5 * Math.sin(time * 4.2);
   for (const job of game.activeJobs) {
@@ -662,10 +680,7 @@ function drawMinimap(time) {
   c.fillStyle = '#12362c';
   c.fill();
 
-  // ramka
-  c.strokeStyle = 'rgba(10, 28, 22, 0.26)';
-  c.lineWidth = 3;
-  c.strokeRect(1.5, 1.5, W - 3, H - 3);
+
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1119,12 +1134,63 @@ function wireUI() {
 // ─────────────────────────────────────────────────────────────
 //  Rozmiar okna i pętla gry
 // ─────────────────────────────────────────────────────────────
+// ── Adaptacyjna jakość (płynność na słabszych GPU / telefonach) ──
+const maxPixelRatio = () => Math.min(window.devicePixelRatio || 1, isTouch ? 1.5 : 2);
+const MIN_PX_SCALE = 0.65;
+let pxScale = 1;
+let shadowEvery = 1;
+let frameIndex = 0;
+let perfWindowTime = 0;
+let perfWindowFrames = 0;
+let perfBadWindows = 0;
+let perfGoodWindows = 0;
+
+function applyRenderScale() {
+  if (!renderer) return;
+  renderer.setPixelRatio(Math.max(0.75, maxPixelRatio() * pxScale));
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+}
+
+function tuneQuality(frameDt, paused) {
+  if (!renderer || paused || document.hidden) return;
+  perfWindowTime += frameDt;
+  perfWindowFrames += 1;
+  if (perfWindowTime < 1.2) return;
+  const avg = perfWindowTime / perfWindowFrames;
+  perfWindowTime = 0;
+  perfWindowFrames = 0;
+  if (avg > 0.027) {
+    // za mało klatek: najpierw rzadsza aktualizacja cieni, potem skala renderu
+    perfGoodWindows = 0;
+    perfBadWindows += 1;
+    if (perfBadWindows < 2) return;
+    perfBadWindows = 0;
+    if (shadowEvery === 1 && pxScale <= 0.9) {
+      shadowEvery = 2;
+    } else if (pxScale > MIN_PX_SCALE) {
+      pxScale = Math.max(MIN_PX_SCALE, pxScale - 0.15);
+      applyRenderScale();
+    } else if (shadowEvery === 1) {
+      shadowEvery = 2;
+    }
+  } else if (avg < 0.0175) {
+    perfBadWindows = 0;
+    perfGoodWindows += 1;
+    if (perfGoodWindows < 4) return;
+    perfGoodWindows = 0;
+    if (shadowEvery > 1) shadowEvery = 1;
+    else if (pxScale < 1) {
+      pxScale = Math.min(1, pxScale + 0.1);
+      applyRenderScale();
+    }
+  }
+}
+
 function onResize() {
   if (!renderer || !camera) return;
   const w = window.innerWidth;
   const h = window.innerHeight;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isTouch ? 1.75 : 2));
-  renderer.setSize(w, h, false);
+  applyRenderScale();
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
   if (w > 920 && ui.sheetOpen) closeSheet();
@@ -1135,14 +1201,24 @@ let lastFrame = performance.now();
 function frame(now) {
   if (!ui.frozen) requestAnimationFrame(frame);
   if (!game) return;
-  const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
+  const rawDt = Math.max(0.001, (now - lastFrame) / 1000);
+  const dt = Math.min(0.05, rawDt);
   lastFrame = now;
   const t = now / 1000;
   const paused = isSimPaused();
 
+  if (shadowEvery > 1) {
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = (frameIndex % shadowEvery) === 0;
+  } else if (!renderer.shadowMap.autoUpdate) {
+    renderer.shadowMap.autoUpdate = true;
+  }
+  frameIndex += 1;
+
   syncInput();
   game.update(dt, t, paused);
   renderer.render(scene, camera);
+  tuneQuality(Math.min(rawDt, 0.1), paused);
 
   syncUI();
   updatePromptUI();
@@ -1164,7 +1240,10 @@ function stepSim(seconds = 1 / 60, opts = {}) {
       game.update(1 / 60, t, paused);
     }
   }
-  if (render) renderer.render(scene, camera);
+  if (render) {
+    if (!renderer.shadowMap.autoUpdate) renderer.shadowMap.needsUpdate = true;
+    renderer.render(scene, camera);
+  }
   syncUI();
   updatePromptUI();
   updateWarningUI();
@@ -1190,8 +1269,7 @@ async function boot() {
     showFatal(err);
     return;
   }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isTouch ? 1.75 : 2));
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  applyRenderScale();
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.03;
@@ -1207,6 +1285,11 @@ async function boot() {
   setProgress(0.64, 'Budowanie terenu i ulic…');
   await nextFrame();
   ctx = createContext(scene, renderer, assets);
+  // na telefonach wystarczy mniejsza mapa cieni (oszczędność pamięci i pasma)
+  if (ctx.sun && ctx.sun.shadow) {
+    const sm = isTouch ? 1024 : 2048;
+    ctx.sun.shadow.mapSize.set(sm, sm);
+  }
   const terrain = buildTerrain(ctx);
 
   setProgress(0.7, 'Wlewanie wody do fontanny i stawu…');
@@ -1243,6 +1326,7 @@ async function boot() {
     freeze() { ui.frozen = true; },
     resume() { ui.frozen = false; lastFrame = performance.now(); requestAnimationFrame(frame); },
     step(seconds = 1 / 60, opts = {}) { stepSim(seconds, opts); },
+    get quality() { return { pxScale, shadowEvery, pixelRatio: renderer.getPixelRatio() }; },
   };
 
   wireUI();

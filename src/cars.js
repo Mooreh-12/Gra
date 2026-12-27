@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeByMaterial, paintGeometry } from './optimize.js';
 import { PARKING } from './world/shop.js';
 import { physical, standard, makeRng, numberPlateTexture } from './assets.js';
 
@@ -17,6 +19,50 @@ const CAR_COLORS = [
 
 let plateCounter = 1000;
 
+// ── Wspólna geometria kół (1 siatka z kolorami wierzchołków na koło) ──
+const wheelGeoCache = new Map();
+let wheelMergedMat = null;
+function getWheelMaterial() {
+  if (!wheelMergedMat) {
+    wheelMergedMat = new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.7, metalness: 0.32,
+    });
+  }
+  return wheelMergedMat;
+}
+
+function getWheelGeometry(type, spec) {
+  if (wheelGeoCache.has(type)) return wheelGeoCache.get(type);
+  const { wheelR } = spec;
+  const parts = [];
+  const push = (geo, color) => {
+    let g = geo.index ? geo.toNonIndexed() : geo;
+    for (const k of Object.keys(g.attributes)) {
+      if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+    }
+    paintGeometry(g, color);
+    parts.push(g);
+  };
+  const tire = new THREE.CylinderGeometry(wheelR, wheelR, 0.23, 14);
+  tire.rotateZ(Math.PI / 2);
+  push(tire, 0x151617);
+  const hub = new THREE.CylinderGeometry(wheelR * 0.56, wheelR * 0.56, 0.238, 8);
+  hub.rotateZ(Math.PI / 2);
+  push(hub, 0xb9bdc0);
+  for (let k = 0; k < 5; k++) {
+    const a = (k / 5) * Math.PI;
+    const spoke = new THREE.BoxGeometry(0.245, 0.045, 0.045);
+    spoke.translate(0, Math.cos(a) * wheelR * 0.3, Math.sin(a) * wheelR * 0.3);
+    push(spoke, 0x202328);
+  }
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((g) => g.dispose());
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  wheelGeoCache.set(type, merged);
+  return merged;
+}
+
 function createCarMesh(ctx, opts = {}) {
   const spec = CAR_SPECS[opts.type ?? 'hatch'] || CAR_SPECS.hatch;
   const { len, wid, bodyH, cabinLen, cabinH, cabinZ, wheelR } = spec;
@@ -33,7 +79,6 @@ function createCarMesh(ctx, opts = {}) {
     color: 0x18262f, roughness: 0.06, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.04,
     envMapIntensity: 1.6,
   });
-  const tireMat = standard(0x151617, 0.92, 0.02);
   const hubMat = standard(0xb9bdc0, 0.32, 0.82);
   const headMat = standard(0xfff8e2, 0.25, 0.1, { emissive: 0xffe7ad, emissiveIntensity: 1.25 });
   const tailMat = standard(0x9c1a16, 0.35, 0.1, { emissive: 0xff2a1c, emissiveIntensity: 0.55 });
@@ -54,15 +99,15 @@ function createCarMesh(ctx, opts = {}) {
   const clearY = 0.34;
   const bodyY = clearY + bodyH * 0.5;
   // dolna bryła nadwozia
-  add(body, new RoundedBoxGeometry(wid, bodyH, len, 5, 0.2), paint, 0, bodyY, 0);
+  add(body, new RoundedBoxGeometry(wid, bodyH, len, 2, 0.2), paint, 0, bodyY, 0);
   // nadkola / dolny pas
-  add(body, new RoundedBoxGeometry(wid + 0.03, 0.2, len * 0.98, 3, 0.07), paintDark, 0, clearY + 0.52, 0, false, true);
+  add(body, new RoundedBoxGeometry(wid + 0.03, 0.2, len * 0.98, 1, 0.07), paintDark, 0, clearY + 0.52, 0, false, true);
   // zderzaki
   const bumperZ = len / 2 - 0.03;
-  add(body, new RoundedBoxGeometry(wid * 0.99, 0.22, 0.18, 4, 0.07), trimDark, 0, clearY + 0.36, bumperZ, true, true);
-  add(body, new RoundedBoxGeometry(wid * 0.99, 0.22, 0.18, 4, 0.07), trimDark, 0, clearY + 0.36, -bumperZ, true, true);
+  add(body, new RoundedBoxGeometry(wid * 0.99, 0.22, 0.18, 2, 0.07), trimDark, 0, clearY + 0.36, bumperZ, true, true);
+  add(body, new RoundedBoxGeometry(wid * 0.99, 0.22, 0.18, 2, 0.07), trimDark, 0, clearY + 0.36, -bumperZ, true, true);
   // atrapa chłodnicy
-  add(body, new RoundedBoxGeometry(wid * 0.46, 0.17, 0.06, 3, 0.025), trimDark, 0, clearY + 0.72, len / 2 + 0.005, false, false);
+  add(body, new RoundedBoxGeometry(wid * 0.46, 0.17, 0.06, 1, 0.025), trimDark, 0, clearY + 0.72, len / 2 + 0.005, false, false);
   for (let i = -1; i <= 1; i++) {
     add(body, new THREE.BoxGeometry(wid * 0.42, 0.018, 0.02), hubMat, 0, clearY + 0.72 + i * 0.045, len / 2 + 0.04, false, false);
   }
@@ -70,10 +115,10 @@ function createCarMesh(ctx, opts = {}) {
   const lightX = wid / 2 - 0.32;
   const ly = clearY + bodyH * 0.72;
   for (const sx of [-1, 1]) {
-    add(body, new RoundedBoxGeometry(0.34, 0.15, 0.07, 3, 0.035), headMat, sx * lightX, ly, len / 2 + 0.012, false, false);
-    add(body, new RoundedBoxGeometry(0.31, 0.14, 0.07, 3, 0.035), tailMat, sx * lightX, ly, -len / 2 - 0.012, false, false);
+    add(body, new RoundedBoxGeometry(0.34, 0.15, 0.07, 1, 0.035), headMat, sx * lightX, ly, len / 2 + 0.012, false, false);
+    add(body, new RoundedBoxGeometry(0.31, 0.14, 0.07, 1, 0.035), tailMat, sx * lightX, ly, -len / 2 - 0.012, false, false);
     if (opts.type === 'van' || opts.type === 'suv') {
-      add(body, new RoundedBoxGeometry(0.26, 0.1, 0.05, 3, 0.025), headMat, sx * lightX, ly - 0.16, len / 2 + 0.015, false, false);
+      add(body, new RoundedBoxGeometry(0.26, 0.1, 0.05, 1, 0.025), headMat, sx * lightX, ly - 0.16, len / 2 + 0.015, false, false);
     }
   }
   // tablice
@@ -85,9 +130,9 @@ function createCarMesh(ctx, opts = {}) {
 
   // kabina (szyby) + dach + słupki
   const cabinY = bodyY + bodyH / 2 + cabinH / 2 - 0.04;
-  add(body, new RoundedBoxGeometry(wid * 0.85, cabinH, cabinLen, 5, 0.19), glass, 0, cabinY, cabinZ, true, true);
+  add(body, new RoundedBoxGeometry(wid * 0.85, cabinH, cabinLen, 2, 0.19), glass, 0, cabinY, cabinZ, true, true);
   const roofY = bodyY + bodyH / 2 + cabinH - 0.02;
-  add(body, new RoundedBoxGeometry(wid * 0.83, 0.1, cabinLen * 0.9, 4, 0.055), paint, 0, roofY, cabinZ - 0.02, true, true);
+  add(body, new RoundedBoxGeometry(wid * 0.83, 0.1, cabinLen * 0.9, 2, 0.055), paint, 0, roofY, cabinZ - 0.02, true, true);
   // słupki
   for (const sx of [-1, 1]) {
     const px = sx * (wid * 0.425 + 0.004);
@@ -95,7 +140,7 @@ function createCarMesh(ctx, opts = {}) {
       add(body, new THREE.BoxGeometry(0.045, cabinH * 0.92, pz === cabinZ + 0.02 ? 0.09 : 0.11), paint, px, cabinY, pz, false, false);
     }
     // lusterko
-    add(body, new RoundedBoxGeometry(0.14, 0.1, 0.2, 3, 0.04), paint, sx * (wid / 2 + 0.09), bodyY + bodyH / 2 + 0.14, cabinZ + cabinLen * 0.36, true, true);
+    add(body, new RoundedBoxGeometry(0.14, 0.1, 0.2, 1, 0.04), paint, sx * (wid / 2 + 0.09), bodyY + bodyH / 2 + 0.14, cabinZ + cabinLen * 0.36, true, true);
   }
   // klamki
   for (const sx of [-0.5, 0.5]) {
@@ -106,41 +151,38 @@ function createCarMesh(ctx, opts = {}) {
   // relingi dachowe dla SUV-a
   if (opts.type === 'suv') {
     for (const sx of [-1, 1]) {
-      add(body, new RoundedBoxGeometry(0.05, 0.06, cabinLen * 0.76, 3, 0.025), hubMat, sx * wid * 0.33, roofY + 0.07, cabinZ, true, true);
+      add(body, new RoundedBoxGeometry(0.05, 0.06, cabinLen * 0.76, 1, 0.025), hubMat, sx * wid * 0.33, roofY + 0.07, cabinZ, true, true);
     }
   }
   // napis / pas na vanie
   if (opts.type === 'van') {
-    add(body, new RoundedBoxGeometry(wid * 0.035, 0.34, len * 0.5, 3, 0.02), standard(0xd98f2c, 0.5), wid / 2 + 0.005, bodyY + 0.12, 0.1, false, false);
-    add(body, new RoundedBoxGeometry(wid * 0.035, 0.34, len * 0.5, 3, 0.02), standard(0xd98f2c, 0.5), -wid / 2 - 0.005, bodyY + 0.12, 0.1, false, false);
+    add(body, new RoundedBoxGeometry(wid * 0.035, 0.34, len * 0.5, 1, 0.02), standard(0xd98f2c, 0.5), wid / 2 + 0.005, bodyY + 0.12, 0.1, false, false);
+    add(body, new RoundedBoxGeometry(wid * 0.035, 0.34, len * 0.5, 1, 0.02), standard(0xd98f2c, 0.5), -wid / 2 - 0.005, bodyY + 0.12, 0.1, false, false);
   }
 
-  // koła
+  // koła — wspólna scalona geometria (tarcza + felga + szprychy w 1 siatce)
   const wheels = [];
   const axleZ = len / 2 - 0.86;
   const wheelX = wid / 2 - 0.085;
+  const wheelGeo = getWheelGeometry(opts.type ?? 'hatch', spec);
+  const wheelMat = getWheelMaterial();
   for (const sx of [-1, 1]) {
     for (const sz of [-axleZ, axleZ]) {
       const wg = new THREE.Group();
       wg.position.set(sx * wheelX, wheelR, sz);
       root.add(wg);
-      const tire = add(wg, new THREE.CylinderGeometry(wheelR, wheelR, 0.23, 20), tireMat, 0, 0, 0, true, true);
-      tire.rotation.z = Math.PI / 2;
-      const hub = add(wg, new THREE.CylinderGeometry(wheelR * 0.56, wheelR * 0.56, 0.238, 12), hubMat, 0, 0, 0, false, false);
-      hub.rotation.z = Math.PI / 2;
-      // szprychy
-      for (let k = 0; k < 5; k++) {
-        const spoke = add(wg, new THREE.BoxGeometry(0.245, 0.045, 0.045), trimDark, 0, 0, 0, false, false);
-        spoke.rotation.x = (k / 5) * Math.PI;
-        spoke.position.y = Math.cos((k / 5) * Math.PI) * wheelR * 0.3;
-        spoke.position.z = Math.sin((k / 5) * Math.PI) * wheelR * 0.3;
-        spoke.rotation.x = 0;
-      }
+      const wm = new THREE.Mesh(wheelGeo, wheelMat);
+      wm.castShadow = true;
+      wm.receiveShadow = true;
+      wg.add(wm);
       wheels.push(wg);
     }
   }
 
-  root.traverse((m) => { if (m.isMesh) { m.castShadow = m.castShadow !== false; } });
+  // scal stałe części nadwozia według materiału (kilkanaście → 8-9 siatek)
+  mergeByMaterial([body]);
+  // parkujące auta nie kręcą kołami — scal całe auto
+  if (opts.static) mergeByMaterial([root]);
 
   return {
     root, body, wheels, paint, headMat, tailMat, dims: spec, len, wid,
@@ -172,7 +214,7 @@ export function createTraffic(ctx, opts = {}) {
   ];
   for (let i = 0; i < parkedSpecs.length; i++) {
     const sp = parkedSpecs[i];
-    const car = createCarMesh(ctx, { type: sp.type, color: sp.color, plateOffset: 300 + i * 17 });
+    const car = createCarMesh(ctx, { type: sp.type, color: sp.color, plateOffset: 300 + i * 17, static: true });
     const px = sp.x + (rng() - 0.5) * 0.16;
     const pz = PARKING.vanZ - 0.05 + (rng() - 0.5) * 0.1;
     car.root.position.set(px, 0.055, pz);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { makeRng } from '../assets.js';
+import { mergeByMaterial } from '../optimize.js';
 
 export const FOUNTAIN = { x: -33, z: -34 };
 export const POND = { x: -47, z: -19, r: 6.0 };
@@ -66,6 +67,7 @@ function makeDuck(ctx, tint) {
   const eyeMat = new THREE.MeshStandardMaterial({ color: 0x161210, roughness: 0.3 });
   ctx.sphere(g, eyeMat, 0.018, 0.018, 0.018, -0.085, 0.54, 0.4, { cast: false });
   ctx.sphere(g, eyeMat, 0.018, 0.018, 0.018, 0.085, 0.54, 0.4, { cast: false });
+  mergeByMaterial([g]);
   return g;
 }
 

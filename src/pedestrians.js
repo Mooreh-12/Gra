@@ -10,6 +10,7 @@ export const AVOID_RADIUS = 2.9;
 export const HIT_RADIUS = 1.55;
 export const ALERT_RADIUS = AVOID_RADIUS + 0.35;
 const GROUND_Y = 0.075;
+const _ringColor = new THREE.Color();
 
 // ─────────────────────────────────────────────────────────────
 //  Trasa jako gęsta polilinia + próbkowanie po dystansie
@@ -373,8 +374,8 @@ export function createPedestrians(ctx, opts = {}) {
         const farFade = THREE.MathUtils.clamp((22 - distance) / 8, 0, 1);
         const ringOpacity = farFade * (0.1 + ped.alert * 0.5 + (ped.alertActive ? Math.sin(time * 9) * 0.06 : 0));
         ped.ringMat.opacity = Math.max(0, ringOpacity);
-        const col = new THREE.Color().setHSL(THREE.MathUtils.lerp(0.105, 0.015, ped.alert), 0.82, 0.54);
-        ped.ringMat.color.copy(col);
+        _ringColor.setHSL(THREE.MathUtils.lerp(0.105, 0.015, ped.alert), 0.82, 0.54);
+        ped.ringMat.color.copy(_ringColor);
         ped.hitMat.opacity = farFade * ped.alert * (0.26 + Math.sin(time * 10) * 0.08);
         ped.ring.visible = ringOpacity > 0.004;
         ped.hitRing.visible = ped.hitMat.opacity > 0.004;

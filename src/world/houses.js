@@ -4,7 +4,7 @@ import { NEIGHBORS } from '../config.js';
 import { pbrMaterial, standard, canvasTexture, makeRng } from '../assets.js';
 
 const FLOWER_COLORS = [0xe45d6e, 0xf08a3c, 0xf3c84b, 0xf4efe3, 0xc967b5, 0xe2553f, 0xf5a8bd];
-const picketGeo = new RoundedBoxGeometry(0.085, 0.62, 0.036, 2, 0.015);
+const picketGeo = new RoundedBoxGeometry(0.085, 0.62, 0.036, 1, 0.015);
 
 function numberTexture(num) {
   return canvasTexture(160, 128, (ctx, w, h) => {
@@ -30,17 +30,18 @@ function addPicketFence(ctx, parent, mat, x1, z1, x2, z2, opts = {}) {
   ctx.box(g, mat, len, 0.055, 0.045, 0, 0.24, 0, { cast: false });
   ctx.box(g, mat, len, 0.055, 0.045, 0, 0.52, 0, { cast: false });
   const count = Math.max(2, Math.floor(len / 0.205));
-  const inst = new THREE.InstancedMesh(picketGeo, mat, count);
-  const m4 = new THREE.Matrix4();
+  // sztachety zbierane są do jednego InstancedMesh dla całego osiedla
+  const angle = Math.atan2(-dz, dx);
+  const cosA = Math.cos(angle), sinA = Math.sin(angle);
+  const baseX = parent.position.x + (x1 + x2) / 2;
+  const baseZ = parent.position.z + (z1 + z2) / 2;
+  const list = ctx._picketList || (ctx._picketList = []);
   for (let i = 0; i < count; i++) {
     const px = -len / 2 + (i + 0.5) * (len / count);
-    m4.makeTranslation(px, 0.42, 0);
-    inst.setMatrixAt(i, m4);
+    const m = new THREE.Matrix4().makeRotationY(angle);
+    m.setPosition(baseX + cosA * px, 0.42, baseZ - sinA * px);
+    list.push({ m, mat });
   }
-  inst.instanceMatrix.needsUpdate = true;
-  inst.castShadow = true;
-  inst.receiveShadow = true;
-  g.add(inst);
   if (opts.posts !== false) {
     for (const px of [-len / 2, len / 2]) {
       ctx.rbox(g, mat, 0.13, 0.86, 0.13, 0.025, px, 0.43, 0, { cast: true });
@@ -316,6 +317,26 @@ export function buildHouses(ctx) {
       wallColor: i ? '#e8d5bf' : '#d9e0cf', roof: i ? 'clay' : 'grey', doorColor: '#3b5d52',
       houseNo: String(1 + i * 2), detailed: false, roofRise: 2.05,
     }, 40 + i);
+  }
+
+  // jeden InstancedMesh na dom (zamiast osobnego na każdy odcinek płotu)
+  if (ctx._picketList && ctx._picketList.length) {
+    const byMat = new Map();
+    for (const item of ctx._picketList) {
+      let group = byMat.get(item.mat.uuid);
+      if (!group) { group = { mat: item.mat, items: [] }; byMat.set(item.mat.uuid, group); }
+      group.items.push(item.m);
+    }
+    for (const group of byMat.values()) {
+      const inst = new THREE.InstancedMesh(picketGeo, group.mat, group.items.length);
+      for (let i = 0; i < group.items.length; i++) inst.setMatrixAt(i, group.items[i]);
+      inst.instanceMatrix.needsUpdate = true;
+      inst.castShadow = true;
+      inst.receiveShadow = true;
+      inst.computeBoundingSphere();
+      scene.add(inst);
+    }
+    delete ctx._picketList;
   }
   return houses;
 }
